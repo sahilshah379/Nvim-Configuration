@@ -115,15 +115,9 @@ return {
                     on_attach(vim.lsp.get_client_by_id(ev.data.client_id), ev.buf)
                 end,
             })
+            vim.lsp.config('*', { capabilities = require('cmp_nvim_lsp').default_capabilities() })
             require('mason-lspconfig').setup({
                 ensure_installed = { 'bashls', 'clangd', 'lua_ls', 'pyright' },
-                handlers = {
-                    function(server_name)
-                        require('lspconfig')[server_name].setup({
-                            capabilities = require('cmp_nvim_lsp').default_capabilities()
-                        })
-                    end
-                }
             })
         end
     }

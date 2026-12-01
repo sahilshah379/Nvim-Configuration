@@ -7,9 +7,10 @@ return {
         priority = 1000,
         opts = {
             flavour = "mocha",
-            auto_integrations = { true }
+            auto_integrations = true
         },
-        config = function()
+        config = function(_, opts)
+            require('catppuccin').setup(opts)
             vim.cmd.colorscheme 'catppuccin'
             vim.api.nvim_set_hl(0, 'CmpItemKindCopilot', { fg = '#6CC644' })
         end
@@ -19,7 +20,7 @@ return {
         dependencies = { 'nvim-tree/nvim-web-devicons' },
         opts = {
             options = {
-                theme = 'catppuccin'
+                theme = 'auto'
             },
             sections = {
                 lualine_a = { 'mode' },

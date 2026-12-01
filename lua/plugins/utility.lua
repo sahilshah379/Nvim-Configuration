@@ -7,13 +7,23 @@ return {
             toggler = { line = '<C-/>' },
             opleader = { line = '<C-/>' },
             mappings = { extra = false },
+            pre_hook = function(ctx)
+                if ctx.ctype == require('Comment.utils').ctype.linewise
+                    and not vim.treesitter.get_parser(0) then
+                    return require('Comment.ft').get(vim.bo.filetype, ctx.ctype) or vim.bo.commentstring
+                end
+            end,
             post_hook = function(ctx)
                 if ctx.cmotion == require('Comment.utils').cmotion.v or
                     ctx.cmotion == require('Comment.utils').cmotion.V then
                     vim.cmd('norm! gv')
                 end
             end
-        }
+        },
+        config = function(_, opts)
+            require('Comment').setup(opts)
+            vim.keymap.set({ 'n', 'x' }, '<C-_>', '<C-/>', { remap = true })
+        end
     },
     {
         url = "https://codeberg.org/andyg/leap.nvim",

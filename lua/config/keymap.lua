@@ -22,10 +22,15 @@ vim.keymap.set('x', '<', '<gv', opts)
 vim.keymap.set('x', '>', '>gv', opts)
 vim.keymap.set('i', '<S-Tab>', '<C-d>', opts)
 vim.keymap.set('n', '<leader>j', function()
-    if vim.bo.filetype == 'json' or vim.bo.filetype == 'jsonl' then
-        vim.cmd('%!jq .')
-        vim.cmd('set syntax=json')
-    end
+    local ft = vim.bo.filetype
+    if ft ~= 'json' and ft ~= 'jsonl' then return end
+    if vim.fn.executable('jq') == 0 then return vim.notify('jq is required to format JSON', vim.log.levels.ERROR) end
+    local cmd = ft == 'jsonl' and { 'jq', '-c', '.' } or { 'jq', '.' }
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local result = vim.system(cmd, { stdin = lines, text = true }):wait()
+    if result.code ~= 0 then return vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR) end
+    local output = vim.split(result.stdout:gsub('\n$', ''), '\n', { plain = true })
+    if not vim.deep_equal(output, lines) then vim.api.nvim_buf_set_lines(0, 0, -1, false, output) end
 end, opts)
 
 -- [[ Clipboard ]]
@@ -70,6 +75,8 @@ local Terminal = {
         vim.api.nvim_buf_set_keymap(self.bufnr, 't', '<C-l>', '<C-l>', opts)
         vim.api.nvim_buf_set_keymap(self.bufnr, 't', '<M-j>', '', opts)
         vim.api.nvim_buf_set_keymap(self.bufnr, 't', '<M-k>', '', opts)
+        vim.keymap.set('t', '`', function() self:close() end, { buffer = self.bufnr, silent = true })
+        vim.api.nvim_create_autocmd('WinLeave', { buffer = self.bufnr, callback = function() self:close() end })
     end,
     open = function(self)
         local should_spawn = not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr)
@@ -83,20 +90,19 @@ local Terminal = {
         if should_spawn then self:spawn() end
         vim.api.nvim_set_current_win(self.window)
         vim.cmd('startinsert')
-        vim.api.nvim_create_autocmd('WinLeave', { buffer = self.bufnr, callback = function() self:close() end })
     end,
     toggle = function(self)
         if self.window and vim.api.nvim_win_is_valid(self.window) then self:close() else self:open() end
     end
 }
-vim.keymap.set({ 'n', 't' }, '`', function() Terminal:toggle() end, opts)
+vim.keymap.set('n', '`', function() Terminal:toggle() end, opts)
 vim.api.nvim_create_autocmd('UIEnter', {
     pattern = '*',
     callback = function()
         vim.schedule(function()
             Terminal:toggle()
             vim.fn.chansend(Terminal.job_id, 'if type conda | grep -q "function" && [ -d "$(conda info --base)/envs/dev" ]; then conda activate dev; fi\n')
-            vim.fn.chansend(Terminal.job_id, '(clear && claude --continue 2>/dev/null) || (clear && claude)\n')
+            vim.fn.chansend(Terminal.job_id, '(clear && codex resume --last 2>/dev/null) || (clear && codex)\n')
             Terminal:toggle()
         end)
     end,
@@ -104,48 +110,60 @@ vim.api.nvim_create_autocmd('UIEnter', {
 
 -- [[ Translation ]]
 vim.keymap.set({ 'n', 'x' }, '<leader>t', function()
+    local buf = vim.api.nvim_get_current_buf()
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
     local mode = vim.fn.mode()
     local s_row, s_col, e_row, e_col
 
     if mode == 'v' or mode == 'V' then
-        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-        s_row, s_col = unpack(vim.api.nvim_buf_get_mark(0, '<'))
-        e_row, e_col = unpack(vim.api.nvim_buf_get_mark(0, '>'))
-        if mode == 'V' then s_col, e_col = 0, vim.fn.col({ e_row, '$' }) - 2 end
+        local region = vim.fn.getregionpos(vim.fn.getpos('v'), vim.fn.getpos('.'), { type = mode })
+        local first, last = region[1][1], region[#region][2]
+        s_row, s_col = first[2] - 1, math.max(0, first[3] - 1)
+        e_row, e_col = last[2] - 1, last[3]
+        vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'nx', false)
+    elseif mode == 'n' then
+        s_row = vim.fn.line('.') - 1
+        e_row = s_row
+        local match = vim.fn.matchstrpos(vim.fn.getline('.'), '\\k*\\%' .. vim.fn.col('.') .. 'c\\k\\+')
+        s_col, e_col = match[2], match[3]
+        if s_col < 0 then return end
     else
-        s_row, e_row = vim.fn.line('.'), vim.fn.line('.')
-        local _, sc, ec = unpack(vim.fn.matchstrpos(vim.fn.getline('.'), '\\k*\\%' .. vim.fn.col('.') .. 'c\\k*'))
-        s_col, e_col = sc, ec - 1
+        return vim.notify('Translate a word or a characterwise or linewise selection')
     end
 
-    local lines = vim.api.nvim_buf_get_text(0, s_row - 1, s_col, e_row - 1, e_col + 1, {})
-    if #lines == 0 or (#lines == 1 and lines[1] == '') then return end
-
-    local encode = function(s) return (s:gsub('([^%w])', function(c) return string.format('%%%02X', string.byte(c)) end)) end
-
+    local lines = vim.api.nvim_buf_get_text(buf, s_row, s_col, e_row, e_col, {})
+    local pending, failed = 0, false
     for i, line in ipairs(lines) do
         local indent, content = line:match('^(%s*)(.*)$')
         if content ~= '' then
-            local url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=' .. encode(content)
-            vim.fn.jobstart({ 'curl', '-s', '-A', 'Mozilla/5.0', url }, {
-                stdout_buffered = true,
-                on_stdout = function(_, data)
-                    local ok, decoded = pcall(vim.json.decode, table.concat(data, ''))
-                    if not ok or not decoded or not decoded[1] then return end
-                    local translated = ''
-                    for _, seg in ipairs(decoded[1]) do translated = translated .. (seg[1] or '') end
-                    translated = indent .. translated
-                    vim.schedule(function()
-                        local row = s_row - 1 + i - 1
-                        if #lines == 1 then
-                            vim.api.nvim_buf_set_text(0, row, s_col, row, e_col + 1, { translated })
-                        else
-                            vim.api.nvim_buf_set_lines(0, row, row + 1, false, { translated })
+            pending = pending + 1
+            local cmd = { 'curl', '-fsS', '--max-time', '30', '-G', '--data-urlencode', 'q=' .. content,
+                'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t' }
+            vim.system(cmd, { text = true }, vim.schedule_wrap(function(result)
+                if failed then return end
+                local ok, reply = pcall(vim.json.decode, result.stdout or '')
+                local parts = {}
+                if result.code == 0 and ok and type(reply) == 'table' and type(reply[1]) == 'table' then
+                    for _, segment in ipairs(reply[1]) do
+                        if type(segment) == 'table' and type(segment[1]) == 'string' then
+                            table.insert(parts, segment[1])
                         end
-                    end)
-                end,
-            })
+                    end
+                end
+                if #parts == 0 then
+                    failed = true
+                    return vim.notify('Translation failed', vim.log.levels.WARN)
+                end
+                lines[i] = indent .. table.concat(parts)
+                pending = pending - 1
+                if pending > 0 then return end
+                if not vim.api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable
+                    or vim.api.nvim_buf_get_changedtick(buf) ~= tick then
+                    return vim.notify('Translation skipped because the source buffer changed')
+                end
+                local replacement = vim.split(table.concat(lines, '\n'), '\n', { plain = true })
+                vim.api.nvim_buf_set_text(buf, s_row, s_col, e_row, e_col, replacement)
+            end))
         end
     end
 end, opts)
-
