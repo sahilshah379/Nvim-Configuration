@@ -58,8 +58,9 @@ local Terminal = {
             vim.cmd('stopinsert!')
         end
     end,
-    spawn = function(self)
+    spawn = function(self, cwd)
         self.job_id = vim.fn.termopen(vim.o.shell, {
+            cwd = cwd,
             detach = 1,
             on_exit = function()
                 self:close()
@@ -80,14 +81,18 @@ local Terminal = {
     end,
     open = function(self)
         local should_spawn = not self.bufnr or not vim.api.nvim_buf_is_valid(self.bufnr)
-        if should_spawn then self.bufnr = vim.api.nvim_create_buf(false, false) end
+        local cwd
+        if should_spawn then
+            cwd = vim.fs.root(0, '.git') or vim.fs.root(vim.fn.getcwd(), '.git') or vim.fn.getcwd()
+            self.bufnr = vim.api.nvim_create_buf(false, false)
+        end
 
         local width, height = math.ceil(vim.o.columns * 0.8), math.ceil(vim.o.lines * 0.8)
         self.window = vim.api.nvim_open_win(self.bufnr, true, {
             relative = 'editor', style = 'minimal', border = 'rounded', width = width, height = height,
             row = math.ceil((vim.o.lines - height) / 2), col = math.ceil((vim.o.columns - width) / 2)
         })
-        if should_spawn then self:spawn() end
+        if should_spawn then self:spawn(cwd) end
         vim.api.nvim_set_current_win(self.window)
         vim.cmd('startinsert')
     end,
@@ -102,7 +107,7 @@ vim.api.nvim_create_autocmd('UIEnter', {
         vim.schedule(function()
             Terminal:toggle()
             vim.fn.chansend(Terminal.job_id, 'if type conda | grep -q "function" && [ -d "$(conda info --base)/envs/dev" ]; then conda activate dev; fi\n')
-            vim.fn.chansend(Terminal.job_id, '(clear && codex resume --last 2>/dev/null) || (clear && codex)\n')
+            vim.fn.chansend(Terminal.job_id, 'clear && codex resume --last\n')
             Terminal:toggle()
         end)
     end,
